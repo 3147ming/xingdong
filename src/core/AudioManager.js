@@ -450,6 +450,22 @@ export class AudioManager {
   }
 
   // ---------------- 合成音源（BGM / 环境音 / 嘶吼 / 音效） ----------------
+  /**
+   * 跳跃音效（起跳 / 二段跳）：短促上扫 + 气流噪声
+   * 每次随机微调音高，避免连续起跳时听感重复
+   */
+  playJump(doubleJump = false) {
+    const p = (doubleJump ? 1.18 : 1) * (0.96 + Math.random() * 0.08);
+    this._tone({
+      type: 'triangle', f0: 190 * p, f1: 340 * p,
+      dur: doubleJump ? 0.14 : 0.12, vol: doubleJump ? 0.15 : 0.11,
+    });
+    this._noiseHit({
+      dur: 0.10, vol: doubleJump ? 0.06 : 0.045,
+      type: 'bandpass', freq: 900 * p,
+    });
+  }
+
   /** 可循环褐噪声缓冲（风声 / 爆炸 / 火焰的基底） */
   _noiseBuffer(seconds = 1.2) {
     if (!this.ctx) return null;

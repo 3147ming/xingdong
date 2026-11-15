@@ -26,6 +26,8 @@ export const PLAYER = {
   crouchEyeHeight: 1.05,  // 蹲伏时相机高度
   crouchHeight: 1.15,     // 蹲伏时碰撞体高度
   jumpSpeed: 5.8,
+  airJumps: 1,            // 空中可追加的跳跃次数（1 = 双段跳）
+  airJumpSpeed: 5.4,      // 二段跳的上抛速度（略低于起跳）
   vaultHeight: 2.65,      // 自动翻越的最大高度差（箱体 / 集装箱 / 矮墙）
   vaultLift: 1.8,         // 翻越时的上抛速度
   vaultTime: 0.35,        // 翻越持续时间（期间锁定控制并播放动画）

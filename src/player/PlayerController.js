@@ -29,6 +29,8 @@ export class PlayerController {
     this.vaulting = false;
     this.vaultTimer = 0;
     this.vaultDir = new THREE.Vector3();
+    // 剩余空中跳跃次数（落地后恢复）
+    this.airJumpsLeft = PLAYER.airJumps;
     // 蹲伏 / 受击僵直 / 疾跑
     this.isCrouching = false;
     this.isSlow = false;
@@ -109,23 +111,32 @@ export class PlayerController {
     this.velocity.z += (targetZ - this.velocity.z) * k;
 
     // 跳跃 + 自动翻越（前方矮箱 / 矮墙 / 集装箱顶可直接跳上去）
-    if (this.grounded && input.consumeAction('jump')) {
-      const vaultTop = this.collision.findVaultTop(
-        this.position, dx, dz, PLAYER.radius, this.currentHeight, PLAYER.vaultHeight
-      );
-      if (vaultTop != null) {
-        // 翻越：进入 vault 状态，向前方冲一个短冲量，再抬上顶面，手感比纯传送更自然
-        this.vaulting = true;
-        this.vaultTimer = PLAYER.vaultTime;
-        this.vaultDir.set(dx, 0, dz);
-        this.position.y = vaultTop + 0.001;
-        this.velocity.y = PLAYER.vaultLift;
-        this.velocity.x += this.vaultDir.x * PLAYER.vaultPush;
-        this.velocity.z += this.vaultDir.z * PLAYER.vaultPush;
-      } else {
-        this.velocity.y = PLAYER.jumpSpeed;
+    if (!this.vaulting && input.consumeAction('jump')) {
+      if (this.grounded) {
+        const vaultTop = this.collision.findVaultTop(
+          this.position, dx, dz, PLAYER.radius, this.currentHeight, PLAYER.vaultHeight
+        );
+        if (vaultTop != null) {
+          // 翻越：进入 vault 状态，向前方冲一个短冲量，再抬上顶面，手感比纯传送更自然
+          this.vaulting = true;
+          this.vaultTimer = PLAYER.vaultTime;
+          this.vaultDir.set(dx, 0, dz);
+          this.position.y = vaultTop + 0.001;
+          this.velocity.y = PLAYER.vaultLift;
+          this.velocity.x += this.vaultDir.x * PLAYER.vaultPush;
+          this.velocity.z += this.vaultDir.z * PLAYER.vaultPush;
+        } else {
+          this.velocity.y = PLAYER.jumpSpeed;
+        }
+        this.grounded = false;
+        this.airJumpsLeft = PLAYER.airJumps;
+        if (this.audio) this.audio.playJump(false);
+      } else if (this.airJumpsLeft > 0) {
+        // 二段跳：先抵消当前竖直速度再上抛，空中按一次即可，用光后需落地恢复
+        this.airJumpsLeft -= 1;
+        this.velocity.y = PLAYER.airJumpSpeed;
+        if (this.audio) this.audio.playJump(true);
       }
-      this.grounded = false;
     }
 
     // 翻越期间锁定控制，逐步衰减水平冲量并恢复普通空中状态
@@ -162,6 +173,7 @@ export class PlayerController {
       this._peakFallSpeed = 0;
     }
     this.grounded = res.grounded;
+    if (this.grounded) this.airJumpsLeft = PLAYER.airJumps;
     this.landShake = Math.max(0, this.landShake - dt * 0.5);
 
     // 头部晃动 & 脚步声
@@ -241,6 +253,7 @@ export class PlayerController {
     this.isSlow = false;
     this.isSprinting = false;
     this.hitSlowTimer = 0;
+    this.airJumpsLeft = PLAYER.airJumps;
     this.eyeHeight = PLAYER.eyeHeight;
     this.currentHeight = PLAYER.height;
   }
