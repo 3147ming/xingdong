@@ -459,6 +459,46 @@ try {
   await c.frame(2);
   await c.shot('07-road.png');
 
+  section('B6. 导航网格与寻路');
+  const nav = await c.evaluate(`(() => {
+    const g = window.__game;
+    const nav = g.navGrid;
+    let blockedCells = 0;
+    if (nav.blocked) for (let i = 0; i < nav.blocked.length; i++) blockedCells += nav.blocked[i];
+    const p = g.player.position;
+    let bestLen = 0;
+    for (let i = 0; i < 60; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = 8 + Math.random() * 14;
+      const tx = p.x + Math.cos(ang) * r;
+      const tz = p.z + Math.sin(ang) * r;
+      if (!nav.isWalkable(tx, tz)) continue;
+      const path = nav.findPath(p.x, p.z, tx, tz);
+      if (path && path.length > bestLen) bestLen = path.length;
+    }
+    // 用两个确定可走的格心测视线，避免玩家紧贴箱体时起点格被外扩标记
+    let straight = 0;
+    const start = nav.nearestWalkable(p.x, p.z, 8);
+    if (start) {
+      const ax = nav.worldX(start.cx);
+      const az = nav.worldZ(start.cz);
+      if (nav.isWalkable(ax + 1.5, az) && nav.hasLine(ax, az, ax + 1.5, az)) straight = 1;
+    }
+    return {
+      cols: nav.cols, rows: nav.rows, cell: nav.cell,
+      blockedCells,
+      total: nav.blocked ? nav.blocked.length : 0,
+      enemyNav: !!(g.enemies.enemies[0] && g.enemies.enemies[0].nav === nav),
+      bestLen, straight,
+    };
+  })()`);
+  rec('导航网格已烘焙（几十格规模 + 存在阻挡格）',
+    nav.cols > 10 && nav.rows > 10 && nav.blockedCells > 10 && nav.blockedCells < nav.total * 0.9,
+    JSON.stringify(nav));
+  rec('丧尸实例已注入导航网格引用', nav.enemyNav === true);
+  rec('A* 能规划出多点绕障路径', nav.bestLen > 1, `bestLen=${nav.bestLen}`);
+  rec('直视可达时视线判定为通', nav.straight === 1);
+
   section('C. 射击 / 统计');
   const before = await c.evaluate('window.__game.gun.mag');
   await c.evaluate(`(() => {

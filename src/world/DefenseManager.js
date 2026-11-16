@@ -151,8 +151,7 @@ export class DefenseManager {
   }
 
   _removeBox(box) {
-    const i = this.collision.boxes.indexOf(box);
-    if (i >= 0) this.collision.boxes.splice(i, 1);
+    this.collision.removeBox(box);
     const j = this._addedBoxes.indexOf(box);
     if (j >= 0) this._addedBoxes.splice(j, 1);
   }

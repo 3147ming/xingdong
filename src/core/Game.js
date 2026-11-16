@@ -8,7 +8,7 @@
  *  - 死亡不再"按 R 复活"重开一局，而是进入结算面板，可再来一局或回主菜单
  */
 import * as THREE from 'three';
-import { WORLD, MATCH, WEAPON, WEAPON_UNLOCKED } from '../config/weapon.js';
+import { WORLD, MATCH, WEAPON } from '../config/weapon.js';
 import { ENDLESS, DEFENSE, DEFENSE_WAVES, campaignWaves, defenseWave, endlessWave, isDefenseMode, parseMode } from '../config/modes.js';
 import { AWAKEN_EVERY, awakenWave } from '../config/awakening.js';
 import { MAP_MATERIAL, MATERIALS } from '../config/progression.js';
@@ -24,6 +24,7 @@ import { PostFX } from './PostFX.js';
 import { DayNightSystem } from './DayNightSystem.js';
 import { computeAccuracy, computeScore, pickGrade } from './scoring.js';
 import { OutdoorMap } from '../world/OutdoorMap.js';
+import { NavGrid } from '../world/NavGrid.js';
 import { LobbyScene } from '../world/LobbyScene.js';
 import { RainSystem } from '../world/RainSystem.js';
 import { SupplyManager } from '../world/SupplyManager.js';
@@ -53,7 +54,9 @@ import { AwakenUI } from '../ui/AwakenUI.js';
 import { ThrowUI } from '../ui/ThrowUI.js';
 import { MechSystem } from '../player/MechSystem.js';
 import { growthTotals } from '../config/growth.js';
-import { MISSIONS, missionProgress, FIELD } from '../config/economy.js';
+import { FIELD } from '../config/economy.js';
+import { FieldShop } from './FieldShop.js';
+import { refreshMissionObjective } from './MissionTracker.js';
 
 /**
  * 画面质量档位（设置页可切换，参考 3A 游戏的低 / 中 / 高预设）：
@@ -221,6 +224,8 @@ export class Game {
     // ---- 世界与玩家 ----
     this.collision = new CollisionWorld();
     this.map = new OutdoorMap(this.scene, this.collision, this.assets, this._mapIndexForMode(this.mode)).build();
+    // 导航网格：地图碰撞建好后烘焙一次，供丧尸绕障寻路
+    this.navGrid = new NavGrid().build(this.collision);
 
     this.input = new Input(this.renderer.domElement);
     this.input.onLockChange = (locked) => this._onLockChange(locked);
@@ -264,6 +269,7 @@ export class Game {
       hud: this.hud,
       spawnPoints: this.map.spawnPoints,
       patrolPoints: this.map.waypoints,
+      nav: this.navGrid,
       mode: this.mode,
       infinite: this.mode === 'endless' || this.mode === 'defense_endless',
       waveGen: this.mode === 'endless' ? endlessWave : (this.mode === 'defense_endless' ? defenseWave : null),
@@ -358,6 +364,8 @@ export class Game {
       onContinue: () => this._closeShop(),
     });
     this._setupDefense();
+    // 战地军需商店（闯关 / 无尽）：独立模块，只读写局内状态
+    this.fieldShop = new FieldShop(this);
 
     // 机甲：局内 TAB 面板召唤；形态增益由 MechSystem 统一管理
     this.mech = new MechSystem({
@@ -643,8 +651,10 @@ export class Game {
     if (this.map && this.map.builder) this.map.builder.dispose();
     this.collision.clear();
     this.map = new OutdoorMap(this.scene, this.collision, this.assets, index).build();
+    // 换图后重建导航网格（沙袋 / 炮塔等动态障碍由 DefenseManager 自行兜底）
+    this.navGrid = new NavGrid().build(this.collision);
 
-    this.enemies.setNavigation(this.map.spawnPoints, this.map.waypoints);
+    this.enemies.setNavigation(this.map.spawnPoints, this.map.waypoints, this.navGrid);
     this.supplies.setPoints(this.map.level.supplyPoints);
     this.explosions?.setExplodables(this.map.explodables);
     this.trapSystem?.reset();
@@ -1438,7 +1448,15 @@ export class Game {
     if (!this.defense) return;
     const res = this.defense.buy(id);
     this.defenseUI.updateShop(this.defense.getShopState(), res.message);
-    if (!res.ok) this.hud.showSupplyToast('军需购买失败', res.message);
+    if (!res.ok) {
+      this.hud.showSupplyToast('军需购买失败', res.message);
+      return;
+    }
+    // 路障 / 炮塔会改变地形：重建导航网格，避免丧尸继续走旧路撞墙
+    if (id === 'barricade' || id === 'turret') {
+      this.navGrid = new NavGrid().build(this.collision);
+      this.enemies.setNavigation(this.map.spawnPoints, this.map.waypoints, this.navGrid);
+    }
   }
 
   // ---------------- 关卡间商店（闯关 / 无尽） ----------------
@@ -1472,122 +1490,17 @@ export class Game {
 
   /** 局内商店商品列表（带可买状态与提示） */
   _fieldShopItems() {
-    const h = this.player.health;
-    return FIELD.order.map((id) => {
-      const it = FIELD.items[id];
-      let disabled = false;
-      let tip = '局内补给';
-      if (it.kind === 'ammo') {
-        const cur = this.gun.reserveOf(it.weapon);
-        const cap = this.gun.reserveCap(it.weapon);
-        tip = `备弹 ${Math.round(cur)}/${cap}`;
-        if (cur >= cap) { disabled = true; tip = '备弹已满'; }
-      } else if (it.kind === 'armor') {
-        tip = `护甲 ${Math.round(h.armor)}/${Math.round(h.maxArmor)}`;
-        if (h.armor >= h.maxArmor - 0.01) { disabled = true; tip = '护甲已满'; }
-      } else if (it.kind === 'heal') {
-        tip = `生命 ${Math.round(h.health)}/${Math.round(h.maxHealth)}`;
-        if (h.health >= h.maxHealth - 0.01) { disabled = true; tip = '生命已满'; }
-      } else if (it.kind === 'trap') {
-        tip = this.trapSystem.blueprint === it.trap ? '已持有该蓝图' : '购买后按 F 放置';
-      }
-      return {
-        id,
-        name: it.name,
-        desc: it.desc,
-        costLabel: `${it.cost} 金币`,
-        tip,
-        affordable: this.runGold >= it.cost,
-        disabled,
-      };
-    });
+    return this.fieldShop.items();
   }
 
   _buyFieldItem(id) {
-    const it = FIELD.items[id];
-    if (!it || !this.defenseUI) return;
-    if (this.runGold < it.cost) {
-      this.defenseUI.updateShop(
-        { gold: this.runGold, items: this._fieldShopItems() },
-        '局内金币不足'
-      );
-      return;
-    }
-    let applied = 0;
-    if (it.kind === 'ammo') {
-      applied = this.gun.addSupplyFor(it.weapon, it.amount);
-    } else if (it.kind === 'armor') {
-      const before = this.player.health.armor;
-      this.player.health.addArmor(it.amount);
-      applied = this.player.health.armor - before;
-    } else if (it.kind === 'heal') {
-      applied = this.player.health.heal(it.amount);
-    } else if (it.kind === 'full') {
-      for (const w of WEAPON_UNLOCKED) applied += this.gun.addSupplyFor(w, 9999);
-      const beforeArmor = this.player.health.armor;
-      this.player.health.addArmor(9999);
-      applied += this.player.health.armor - beforeArmor;
-      const beforeHp = this.player.health.health;
-      this.player.health.heal(9999);
-      applied += this.player.health.health - beforeHp;
-    } else if (it.kind === 'trap') {
-      applied = this.trapSystem.setBlueprint(it.trap) ? 1 : 0;
-    }
-    if (applied <= 0) {
-      this.defenseUI.updateShop(
-        { gold: this.runGold, items: this._fieldShopItems() },
-        '该项已满，未扣除金币'
-      );
-      return;
-    }
-    this.runGold -= it.cost;
-    this.defenseUI.setRunGold(this.runGold);
-    this.defenseUI.updateShop(
-      { gold: this.runGold, items: this._fieldShopItems() },
-      `${it.name} 补给完成`
-    );
-    this.hud.showSupplyToast(it.name, it.desc);
-
-    // 装置购买后立刻收起商店，方便玩家走到位置按 F 放置
-    if (it.kind === 'trap') {
-      this._closeShop();
-      this.hud.showSupplyToast('蓝图已就绪', `走到位置按 F 放置${it.name}（B 取消）`);
-    }
+    this.fieldShop.buy(id);
   }
 
   // ---------------- 局内任务目标 ----------------
-  /**
-   * 选取进度最高的「进行中」任务，显示在局内 HUD 左侧。
-   * 进度 = 存档累计战绩 + 本局实时战绩（击杀 / 波次等）。
-   * 优先展示能在一局内推进的任务（击杀 / 波次），没有再退回其它任务。
-   */
+  /** 刷新 HUD 上"当前任务目标"（进度最高且未达成的任务） */
   _updateMissionObjective() {
-    if (!this.hud) return;
-    const claimed = this.save.data.meta.claimedMissions || [];
-    const base = this.save.data.stats;
-    // 合并本局实时数据，让任务目标随对局推进
-    const merged = {
-      runs: base.runs,
-      kills: base.kills + (this.stats.kills || 0),
-      bestWave: Math.max(base.bestWave, this.stats.wavesCleared || 0),
-      bestLevel: base.bestLevel,
-    };
-    const pending = MISSIONS
-      .filter((m) => !claimed.includes(m.id))
-      .map((m) => ({ m, progress: missionProgress(m, merged) }))
-      .filter(({ m, progress }) => progress < m.target);
-    if (!pending.length) {
-      this.hud.hideMissionObjective();
-      return;
-    }
-    const inRun = new Set(['kills', 'bestWave']);
-    const inRunList = pending.filter(({ m }) => inRun.has(m.metric));
-    const list = inRunList.length ? inRunList : pending;
-    let best = list[0];
-    for (const item of list) {
-      if (item.progress / item.m.target > best.progress / best.m.target) best = item;
-    }
-    this.hud.setMissionObjective(best.m.name, best.progress, best.m.target);
+    refreshMissionObjective({ hud: this.hud, save: this.save, stats: this.stats });
   }
 
   _onCoreDestroyed() {

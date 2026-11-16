@@ -104,6 +104,10 @@ export class GunSystem {
     this._tmpUp = new THREE.Vector3();
     this._muzzle = new THREE.Vector3();
     this._upVec = new THREE.Vector3(0, 1, 0);
+    // 射击热路径复用向量（避免每次开火分配）
+    this._origin = new THREE.Vector3();
+    this._shotDir = new THREE.Vector3();
+    this._proj = new THREE.Vector3();
 
     // 通知视图当前武器
     this.view.setWeapon(this._current);
@@ -373,11 +377,11 @@ export class GunSystem {
     );
 
     // 弹道基准方向
-    const camDir = this.camera.getWorldDirection(this._tmpDir).clone();
+    const camDir = this.camera.getWorldDirection(this._tmpDir);
     this._tmpRight.crossVectors(camDir, UP).normalize();
     this._tmpUp.crossVectors(this._tmpRight, camDir).normalize();
 
-    const origin = this.camera.position.clone();
+    const origin = this._origin.copy(this.camera.position);
     const muzzle = this.view.getMuzzleWorldPosition();
     this._muzzle.copy(muzzle);
 
@@ -393,7 +397,7 @@ export class GunSystem {
       const spread = (this.spread + (W.spread || 0)) * ammo.spreadMul;
       const r = spread * Math.sqrt(Math.random());
       const theta = Math.random() * Math.PI * 2;
-      const dir = camDir.clone()
+      const dir = this._shotDir.copy(camDir)
         .addScaledVector(this._tmpRight, Math.cos(theta) * r)
         .addScaledVector(this._tmpUp, Math.sin(theta) * r)
         .normalize();
@@ -429,7 +433,7 @@ export class GunSystem {
         const headshot = enemyHit.part === 'head';
         // 世界空间 → 屏幕空间，显示伤害数字
         if (this.hud.showDamageNumber) {
-          const proj = enemyHit.point.clone().project(this.camera);
+          const proj = this._proj.copy(enemyHit.point).project(this.camera);
           const sx = (proj.x * 0.5 + 0.5) * (this._viewportWidth || window.innerWidth);
           const sy = (1 - (proj.y * 0.5 + 0.5)) * (this._viewportHeight || window.innerHeight);
           const kind = crit ? 'crit' : (headshot ? 'head' : 'normal');
@@ -474,7 +478,7 @@ export class GunSystem {
         if (this.audio.playSfx) this.audio.playSfx('boom');
         this.audio.play('fire2', { volume: 1.0, rate: 0.32 });
         // 爆炸命中反馈：AOE hitmarker + 击杀播报 + 伤害数字
-        const proj = hitPoint.clone().project(this.camera);
+        const proj = this._proj.copy(hitPoint).project(this.camera);
         const sx = (proj.x * 0.5 + 0.5) * (this._viewportWidth || window.innerWidth);
         const sy = (1 - (proj.y * 0.5 + 0.5)) * (this._viewportHeight || window.innerHeight);
         if (result && result.totalDamage > 0) {

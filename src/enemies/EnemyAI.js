@@ -82,6 +82,18 @@ export class EnemyAI {
 
     this._tmpEye = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
+    this._tmpDir = new THREE.Vector3();
+    this._tmpForward = new THREE.Vector3();
+    this._rayBody = new THREE.Vector3();
+    this._rayHead = new THREE.Vector3();
+    this._rayLimb = new THREE.Vector3();
+
+    // 导航寻路（由 EnemyManager.setNavigation 注入）
+    this.nav = null;
+    this._path = null;
+    this._pathIdx = 0;
+    this._repathTimer = 0;
+    this._pathGoal = new THREE.Vector3(Infinity, 0, Infinity);
 
     this._buildModel();
     this._buildHealthBar();
@@ -248,14 +260,14 @@ export class EnemyAI {
   // ---------------- 感知 ----------------
   _canSeePlayer() {
     if (!this.player || this.player.dead) return false;
-    const eye = this.position.clone();
-    eye.y += 1.55;
-    const target = this.player.camera.position.clone();
+    const eye = this._tmpEye.set(this.position.x, this.position.y + 1.55, this.position.z);
+    const target = this._tmpTarget.copy(this.player.camera.position);
     const dist = eye.distanceTo(target);
     if (dist > ENEMY.sightRange) return false;
 
-    const dir = target.clone().sub(eye).normalize();
-    const forward = new THREE.Vector3(Math.sin(this.heading), 0, Math.cos(this.heading));
+    // 朝向先判，省掉不必要的射线
+    const dir = this._tmpDir.copy(target).sub(eye).normalize();
+    const forward = this._tmpForward.set(Math.sin(this.heading), 0, Math.cos(this.heading));
     if (dir.dot(forward) < ENEMY.sightAngle) return false;
 
     return this.collision.lineOfSight(eye, target);
@@ -279,12 +291,13 @@ export class EnemyAI {
   /** 增加视野：向四周补充 180° 近距离感知（防止背后被发现也没反应） */
   _canSeePlayerWide() {
     if (!this.player || this.player.dead) return false;
-    const eye = this.position.clone();
-    eye.y += 1.55;
-    const target = this.player.camera.position.clone();
-    const dist = eye.distanceTo(target);
-    if (dist > ENEMY.sightCloseRange) return false;
-    // 近距离不限制朝向，只要有视线就发现
+    // 先用平方距离快速排除，避免远离时白算向量
+    const dx = this.player.camera.position.x - this.position.x;
+    const dz = this.player.camera.position.z - this.position.z;
+    const closeSq = ENEMY.sightCloseRange * ENEMY.sightCloseRange;
+    if (dx * dx + dz * dz > closeSq) return false;
+    const eye = this._tmpEye.set(this.position.x, this.position.y + 1.55, this.position.z);
+    const target = this._tmpTarget.copy(this.player.camera.position);
     return this.collision.lineOfSight(eye, target);
   }
 
@@ -484,6 +497,39 @@ export class EnemyAI {
     this._checkStuck(dt);
   }
 
+  /**
+   * 沿导航路径朝目标移动；无法寻路时返回 false 让调用方走直线兜底。
+   * 寻路按 0.8~1.2s / 目标移动超过 2.5m 才重算，避免每帧 A*。
+   */
+  _followPath(gx, gz, speed, dt) {
+    const nav = this.nav;
+    if (!nav) return false;
+
+    this._repathTimer -= dt;
+    const goalMoved = Math.hypot(gx - this._pathGoal.x, gz - this._pathGoal.z) > 2.5;
+    if (!this._path || this._repathTimer <= 0 || goalMoved) {
+      this._path = nav.findPath(this.position.x, this.position.z, gx, gz);
+      this._pathIdx = 0;
+      this._pathGoal.set(gx, 0, gz);
+      this._repathTimer = 0.8 + Math.random() * 0.4;
+    }
+    if (!this._path || !this._path.length) return false;
+
+    // 到达当前路点则推进到下一个
+    while (this._pathIdx < this._path.length - 1) {
+      const wp = this._path[this._pathIdx];
+      if (Math.hypot(wp.x - this.position.x, wp.z - this.position.z) < 0.55) this._pathIdx++;
+      else break;
+    }
+
+    const wp = this._path[this._pathIdx];
+    const dx = wp.x - this.position.x;
+    const dz = wp.z - this.position.z;
+    if (Math.hypot(dx, dz) < 0.05) return false;
+    this._moveToward(dx, dz, speed, dt);
+    return true;
+  }
+
   _updatePatrol(dt) {
     const target = this.targetPoint;
     const dx = target.x - this.position.x;
@@ -493,7 +539,9 @@ export class EnemyAI {
       this.targetPoint = this._pickPatrolPoint();
       return;
     }
-    this._moveToward(dx, dz, this.variant.patrolSpeed, dt);
+    if (!this._followPath(target.x, target.z, this.variant.patrolSpeed, dt)) {
+      this._moveToward(dx, dz, this.variant.patrolSpeed, dt);
+    }
     this._play('walk');
   }
 
@@ -503,7 +551,9 @@ export class EnemyAI {
     const dist = Math.hypot(dx, dz);
     this.scanTime += dt;
     if (dist > 1.6) {
-      this._moveToward(dx, dz, this.variant.chaseSpeed * 0.7, dt);
+      if (!this._followPath(this.lastKnown.x, this.lastKnown.z, this.variant.chaseSpeed * 0.7, dt)) {
+        this._moveToward(dx, dz, this.variant.chaseSpeed * 0.7, dt);
+      }
       this._play('walk');
     } else {
       this.velocity.x *= 0.85;
@@ -562,7 +612,12 @@ export class EnemyAI {
     // 丧尸永远朝玩家逼近（近战）；吐酸丧尸逼近到舒适距离即停
     const keep = this.melee ? this.variant.keepDistance : this.variant.keepDistance;
     if (targetDist > keep) {
-      this._moveToward(dx, dz, this.variant.chaseSpeed, dt);
+      // 优先沿导航路径绕过货架 / 集装箱，无路可走时退回直线逼近
+      const goalX = this.position.x + dx;
+      const goalZ = this.position.z + dz;
+      if (!this._followPath(goalX, goalZ, this.variant.chaseSpeed, dt)) {
+        this._moveToward(dx, dz, this.variant.chaseSpeed, dt);
+      }
     } else {
       this.velocity.x *= 0.8;
       this.velocity.z *= 0.8;
@@ -966,6 +1021,8 @@ export class EnemyAI {
     this.spawn.copy(spawn);
     this.position.copy(spawn);
     this.velocity.set(0, 0, 0);
+    this._path = null;          // 重生后旧路径失效
+    this._repathTimer = 0;
     this.health = this.maxHealth;
     this.dead = false;
     this.deadTimer = 0;
@@ -1022,28 +1079,27 @@ export class EnemyAI {
   raycast(origin, dir, maxDist) {
     if (this.dead || !this.root.visible) return null;
 
-    const bodyCenter = this.position.clone();
-    bodyCenter.y += ENEMY.bodyHeight;
-    const headCenter = this.position.clone();
-    headCenter.y += ENEMY.headHeight;
-    const limbCenter = this.position.clone();
-    limbCenter.y += 0.30;
+    // 复用实例向量：每次射击会遍历所有敌人 × 所有弹丸，避免成百上千次分配
+    const bodyCenter = this._rayBody.set(this.position.x, this.position.y + ENEMY.bodyHeight, this.position.z);
+    const headCenter = this._rayHead.set(this.position.x, this.position.y + ENEMY.headHeight, this.position.z);
+    const limbCenter = this._rayLimb.set(this.position.x, this.position.y + 0.30, this.position.z);
 
-    let best = null;
-    const consider = (t, part) => {
-      if (t !== null && t <= maxDist && (!best || t < best.t)) best = { t, part };
-    };
-    consider(raySphere(origin, dir, headCenter, SPHERE.head), 'head');
-    consider(raySphere(origin, dir, bodyCenter, SPHERE.body), 'body');
-    consider(raySphere(origin, dir, limbCenter, SPHERE.limb), 'limb');
-    if (!best) return null;
+    let bestT = Infinity;
+    let bestPart = null;
+    const headT = raySphere(origin, dir, headCenter, SPHERE.head);
+    if (headT !== null && headT <= maxDist && headT < bestT) { bestT = headT; bestPart = 'head'; }
+    const bodyT = raySphere(origin, dir, bodyCenter, SPHERE.body);
+    if (bodyT !== null && bodyT <= maxDist && bodyT < bestT) { bestT = bodyT; bestPart = 'body'; }
+    const limbT = raySphere(origin, dir, limbCenter, SPHERE.limb);
+    if (limbT !== null && limbT <= maxDist && limbT < bestT) { bestT = limbT; bestPart = 'limb'; }
+    if (!bestPart) return null;
 
     return {
       enemy: this,
-      distance: best.t,
-      part: best.part,
-      head: best.part === 'head',
-      point: origin.clone().addScaledVector(dir, best.t),
+      distance: bestT,
+      part: bestPart,
+      head: bestPart === 'head',
+      point: origin.clone().addScaledVector(dir, bestT),
     };
   }
 }

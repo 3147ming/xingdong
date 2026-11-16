@@ -36,6 +36,7 @@ export class EnemyManager {
     // 每关出生点 / 巡逻点（由地图注入）；未提供时退回全局默认
     this.spawnPoints = opts.spawnPoints || ENEMY.spawnPoints;
     this.patrolPoints = opts.patrolPoints || ENEMY.patrolPoints;
+    this.nav = opts.nav || null;      // 导航网格（Game 建图后注入）
 
     // 模式：campaign 打完最后一波即胜利；endless 无限续波
     this.mode = opts.mode || 'campaign';
@@ -68,6 +69,7 @@ export class EnemyManager {
       });
       enemy.root.visible = false;
       enemy.dead = true;
+      enemy.nav = this.nav;
       this.enemies.push(enemy);
     }
 
@@ -101,11 +103,15 @@ export class EnemyManager {
     if (this.waveState === STATE.BREAK) this.breakTimer = 0.2;
   }
 
-  /** 切换地图：更新出生点 / 巡逻点 */
-  setNavigation(spawnPoints, patrolPoints) {
+  /** 切换地图：更新出生点 / 巡逻点 / 导航网格 */
+  setNavigation(spawnPoints, patrolPoints, nav = null) {
     this.spawnPoints = spawnPoints && spawnPoints.length ? spawnPoints : ENEMY.spawnPoints;
     this.patrolPoints = patrolPoints && patrolPoints.length ? patrolPoints : ENEMY.patrolPoints;
-    for (const e of this.enemies) e.patrolPoints = this.patrolPoints;
+    this.nav = nav;
+    for (const e of this.enemies) {
+      e.patrolPoints = this.patrolPoints;
+      e.nav = nav;
+    }
   }
 
   /** 开始新的一局（重置全部波次状态） */
@@ -184,11 +190,17 @@ export class EnemyManager {
     this._growlTimer = (this._growlTimer ?? 1.5) - dt;
     if (this._growlTimer <= 0) {
       this._growlTimer = 2.2 + Math.random() * 2.4;
-      const alive = this.enemies.filter((e) => e && !e.dead);
-      if (alive.length > 0 && this.audio) {
-        const e = alive[Math.floor(Math.random() * alive.length)];
-        const d = this.player ? e.position.distanceTo(this.player.position) : 20;
-        if (d < 34) this.audio.playGrowl(e.variant?.id, d, e.position);
+      // 蓄水池抽样：不建临时数组，O(n) 且零分配
+      let picked = null;
+      let seen = 0;
+      for (const e of this.enemies) {
+        if (!e || e.dead) continue;
+        seen += 1;
+        if (Math.random() < 1 / seen) picked = e;
+      }
+      if (picked && this.audio) {
+        const d = this.player ? picked.position.distanceTo(this.player.position) : 20;
+        if (d < 34) this.audio.playGrowl(picked.variant?.id, d, picked.position);
       }
     }
 
