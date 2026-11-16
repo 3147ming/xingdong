@@ -13,9 +13,9 @@ import { WEAPON, WEAPONS } from '../config/weapon.js';
  * 手调 view.rotation 会再次把枪扭歪，除非重新渲染确认，不要改这里。
  */
 const GLB_ORIENT = {
-  pistol:  { forward: [ 1, 0, 0], up: [0, 1, 0] },  // 枪口 +X，套筒在上
-  shotgun: { forward: [ 1, 0, 0], up: [0, 1, 0] },  // 枪口 +X，枪托在 -X
-  sniper:  { forward: [-1, 0, 0], up: [0, 1, 0] },  // 枪口 -X，瞄准镜在上
+  pistol:  { forward: [ 1, 0, 0], up: [ 0, 0,-1] },  // 枪口 +X，原模型侧躺（枪身"上方" = -Z）
+  shotgun: { forward: [ 1, 0, 0], up: [ 0, 0, 1] },  // 枪口 +X，枪管在上、弹仓管在下
+  sniper:  { forward: [-1, 0, 0], up: [ 0, 0,-1] },  // 枪口 -X，瞄准镜在上（+Z 是下方）
   smg:     { forward: [ 0, 0,-1], up: [-1, 0, 0] },  // 枪口 -Z，且原模型侧躺（上方 = -X）
   default: { forward: [ 1, 0, 0], up: [0, 1, 0] },
 };
@@ -434,13 +434,13 @@ export class WeaponView {
     tube.rotation.x = Math.PI / 2;
     g.add(tube);
 
-    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.075, 0.24, 12), metalMat);
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.12, 0.24, 12), metalMat);
     nozzle.rotation.x = Math.PI / 2;
-    nozzle.position.z = -0.72;   // 喷嘴在后端（向玩家，+Z 端经 pivot y=PI 翻到 +Z 朝玩家）
+    nozzle.position.z = -0.72;   // 喷嘴在后端；喇叭口（粗端）朝后，朝向玩家
     g.add(nozzle);
 
     const warhead = new THREE.Mesh(new THREE.ConeGeometry(0.115, 0.3, 12), warheadMat);
-    warhead.rotation.x = -Math.PI / 2;
+    warhead.rotation.x = Math.PI / 2;   // 锥尖朝 +Z（前端），发射后朝远离玩家的一侧
     warhead.position.z = 0.78;   // 战斗部在前端（远离玩家，+Z 端经 pivot y=PI 翻到 -Z 朝前）
     g.add(warhead);
 
@@ -642,7 +642,7 @@ export class WeaponView {
     const restZ = this.basePos.z + this.kick * 0.055;
     // 开镜：枪身移到画面中线并下移到准星之下（三点一线：眼睛-准星-枪管）
     const adsX = 0;
-    const adsY = this.basePos.y - 0.10;   // 下移，让枪位于准星下方，不遮挡准星
+    const adsY = this.basePos.y - 0.135;  // 下移，让枪身完全压在准星下方，留出三点一线
     const adsZ = this.basePos.z + 0.02;
     p.x = restX + (adsX - restX) * aimK;
     p.y = restY + (adsY - restY) * aimK;

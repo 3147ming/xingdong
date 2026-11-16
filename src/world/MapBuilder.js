@@ -464,6 +464,7 @@ export class MapBuilder {
     this._buildSilhouettes();
     this._buildLights();
     // 出生点 / 巡逻点修正：落在不可进入的碰撞体（建筑内部等）会被挪到最近的空地
+    this._buildReachability();       // 先算出从玩家出生点可达的区域
     this._resolveNavigationPoints();
     this.group.traverse((o) => {
       o.matrixAutoUpdate = false;
@@ -1091,6 +1092,74 @@ export class MapBuilder {
     this.waypoints = this._relocatePoints(this.waypoints);
   }
 
+  /**
+   * 以玩家出生点为起点做洪水填充，标记"敌人能走到"的区域。
+   * 封闭建筑内部虽然 canFit 为 true，但玩家进不去，必须排除掉。
+   */
+  _buildReachability() {
+    const R = ENEMY.radius + 0.05;
+    const H = ENEMY.height;
+    const cell = 0.8;
+    const hx = this.layout.halfX;
+    const hz = this.layout.halfZ;
+    const nx = Math.max(1, Math.ceil((hx * 2) / cell));
+    const nz = Math.max(1, Math.ceil((hz * 2) / cell));
+    const freeMask = new Uint8Array(nx * nz);
+    const probe = new THREE.Vector3();
+    for (let iz = 0; iz < nz; iz++) {
+      for (let ix = 0; ix < nx; ix++) {
+        probe.set(-hx + (ix + 0.5) * cell, 0, -hz + (iz + 0.5) * cell);
+        freeMask[iz * nx + ix] = this.collision.canFit(probe, R, H) ? 1 : 0;
+      }
+    }
+
+    const reach = new Uint8Array(nx * nz);
+    const spawn = this.layout.startPos || PLAYER.startPos;
+    const baseX = Math.min(nx - 1, Math.max(0, Math.floor((spawn.x + hx) / cell)));
+    const baseZ = Math.min(nz - 1, Math.max(0, Math.floor((spawn.z + hz) / cell)));
+    let start = -1;
+    for (let r = 0; r < 16 && start < 0; r++) {
+      for (let dz = -r; dz <= r && start < 0; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          const ix = baseX + dx;
+          const iz = baseZ + dz;
+          if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+          if (freeMask[iz * nx + ix]) { start = iz * nx + ix; break; }
+        }
+      }
+    }
+
+    if (start >= 0) {
+      const stack = [start];
+      reach[start] = 1;
+      while (stack.length) {
+        const cur = stack.pop();
+        const cx = cur % nx;
+        const cz = (cur / nx) | 0;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const ix = cx + dx;
+          const iz = cz + dz;
+          if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+          const id = iz * nx + ix;
+          if (reach[id] || !freeMask[id]) continue;
+          reach[id] = 1;
+          stack.push(id);
+        }
+      }
+    }
+    this._reach = { nx, nz, cell, hx, hz, mask: reach };
+  }
+
+  /** 该点所在的网格是否从出生点可达 */
+  _isReachable(x, z) {
+    const r = this._reach;
+    if (!r) return true;
+    const ix = Math.floor((x + r.hx) / r.cell);
+    const iz = Math.floor((z + r.hz) / r.cell);
+    if (ix < 0 || iz < 0 || ix >= r.nx || iz >= r.nz) return false;
+    return r.mask[iz * r.nx + ix] === 1;
+  }
+
   _relocatePoints(points) {
     const out = [];
     for (const p of points) {
@@ -1108,6 +1177,7 @@ export class MapBuilder {
     const halfZ = this.layout.halfZ;
     const free = (x, z) => {
       if (Math.abs(x) > halfX - R || Math.abs(z) > halfZ - R) return false;
+      if (!this._isReachable(x, z)) return false;
       return this.collision.canFit(new THREE.Vector3(x, 0, z), R, H);
     };
     if (free(p.x, p.z)) return new THREE.Vector3(p.x, 0, p.z);
