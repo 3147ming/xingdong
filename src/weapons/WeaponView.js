@@ -133,7 +133,10 @@ export class WeaponView {
   renderOverlay(renderer) {
     if (!this.viewScene || !this.viewCamera || !this.pivot.visible) return;
     const cam = this.viewCamera;
-    const fov = this.camera.fov;
+    // 武器视图固定使用「非开镜 FOV」：开镜只放大世界，不放大枪身，
+    // 否则 ADS 变焦会把贴脸的枪托放大到糊满屏幕。
+    if (!this._viewBaseFov) this._viewBaseFov = this.camera.fov;
+    const fov = Math.max(this.camera.fov, this._viewBaseFov);
     const aspect = this.camera.aspect;
     if (cam.fov !== fov || cam.aspect !== aspect) {
       cam.fov = fov;
@@ -590,6 +593,7 @@ export class WeaponView {
 
     const { group, size, center } = entry;
     group.visible = true;
+    this.currentArt = art;
     this._activeModel = entry;
     this.model = group;
     this._naturalSize = size;
@@ -640,13 +644,25 @@ export class WeaponView {
     const restX = this.basePos.x + this.swayX + airSway;
     const restY = this.basePos.y + this.swayY + bob + breathe - airDrop - this.kick * 0.008;
     const restZ = this.basePos.z + this.kick * 0.055;
-    // 开镜：枪身移到画面中线并下移到准星之下（三点一线：眼睛-准星-枪管）
+    // 开镜：枪身移到画面中线，并让「枪口」正好落在准星下沿
+    // 三点一线 = 眼睛（相机）—准星—枪口；按武器视图 FOV 反推 pivot 的 Y，
+    // 使枪口投影稳定停在准星下方约 5% 屏高，换任何 FOV / 分辨率都不会跑偏。
+    // 同时把整把枪往远处推，避免枪托贴在相机上糊满画面。
     const adsX = 0;
-    const adsY = this.basePos.y - 0.135;  // 下移，让枪身完全压在准星下方，留出三点一线
-    const adsZ = this.basePos.z + 0.02;
+    const adsZ = this.basePos.z - 0.22;
+    const viewFov = Math.max(this.camera.fov, this._viewBaseFov || this.camera.fov);
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(viewFov) * 0.5);
+    const muzzleDepth = Math.max(0.05, this.muzzleLocal.z - adsZ);
+    const adsY = -this.muzzleLocal.y - 0.05 * tanHalf * muzzleDepth;
     p.x = restX + (adsX - restX) * aimK;
     p.y = restY + (adsY - restY) * aimK;
     p.z = restZ + (adsZ - restZ) * aimK;
+
+    // 狙击枪进入镜内视野后把枪身平滑移出画面，避免模型挡住镜片与准星
+    if (this.currentArt === 'sniper') {
+      const scopeK = Math.max(0, Math.min(1, (aimK - 0.45) / 0.35));
+      p.y -= scopeK * 1.4;
+    }
 
     const r = this.pivot.rotation;
     r.x = this.baseRot.x + this.kick * 0.05 * (1 - aimK * 0.4);
